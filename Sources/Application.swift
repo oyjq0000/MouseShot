@@ -59,6 +59,9 @@ final class Application: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         } else { _ = entry("全屏截图", #selector(screenClick(_:)), in: menu) }
         menu.addItem(.separator())
         _ = entry(ballVisible ? "隐藏悬浮球" : "显示悬浮球", #selector(toggleBall), in: menu)
+        if PinBoard.shared.hasPins {
+            _ = entry("关闭所有贴图", #selector(closePins), in: menu)
+        }
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
         _ = entry("MouseShot " + version + " 设置…", #selector(showSettings), in: menu)
         if (orb.panel.contentView as? OrbView)?.needsScreenAccess == true {
@@ -71,6 +74,7 @@ final class Application: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     @objc func windowClick() { begin(.window) }
     @objc func screenClick(_ sender: NSMenuItem) { begin(.screen, id: sender.representedObject as? UInt32) }
     @objc func quit() { NSApp.terminate(nil) }
+    @objc func closePins() { guard session == nil else { return }; PinBoard.shared.closeAll() }
     @objc func toggleBall() {
         guard session == nil else { return }
         UserDefaults.standard.set(ballVisible, forKey: "hideOrb")
@@ -103,7 +107,7 @@ final class Application: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         let point = NSEvent.mouseLocation
         let chosen = NSScreen.screens.first { id != nil ? $0.displayID == id : $0.frame.contains(point) } ?? NSScreen.main
         hidden = NSApp.orderedWindows.filter { window in
-            window.isVisible && (window === preferences || editors.contains(window))
+            window.isVisible && (window === preferences || editors.contains(window) || PinBoard.shared.contains(window))
         }
         hidden.forEach { $0.orderOut(nil) }
         orb.panel.orderOut(nil)

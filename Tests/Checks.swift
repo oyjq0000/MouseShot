@@ -88,6 +88,38 @@ struct Checks {
         try check(board.string(forType: .string) == url.path, "explicit path copy uses last successful save")
         doc.marks.removeLast()
         try check(try doc.render() === image, "undo restores unmodified source")
+        let edits = ShotDocument(image)
+        let first = Mark(tool: .number, start: a, end: a, unit: 1, number: edits.nextNumber)
+        edits.add(first)
+        edits.add(Mark(tool: .number, start: b, end: b, unit: 1, number: edits.nextNumber))
+        try check(edits.marks.map(\.number) == [1, 2], "click numbering increments")
+        edits.undo()
+        try check(edits.nextNumber == 2 && edits.undone.count == 1, "undo restores next sequence number")
+        edits.redo()
+        try check(edits.marks.map(\.number) == [1, 2] && edits.undone.isEmpty, "redo restores sequence")
+        edits.undo()
+        edits.add(Mark(tool: .pen, start: a, end: b, unit: 1, color: .blue, width: 6, points: [a, b]))
+        try check(edits.undone.isEmpty && edits.marks.last?.color == .blue, "new edit clears redo and preserves style")
+        let masked = ShotDocument(image)
+        masked.add(Mark(tool: .redact, start: a, end: b, unit: 1))
+        masked.add(Mark(tool: .mosaic, start: a, end: b, unit: 1))
+        try check(try pixel(masked.render(), 20, 15) == [0,0,0,255], "opaque redaction cannot be covered by a later mosaic")
+        let textBitmap = try bitmap(640, 160)
+        textBitmap.setFillColor(gray: 1, alpha: 1)
+        textBitmap.fill(CGRect(x: 0, y: 0, width: 640, height: 160))
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: textBitmap, flipped: false)
+        ("HELLO WORLD 1234" as NSString).draw(at: CGPoint(x: 20, y: 52), withAttributes: [
+            .font: NSFont.systemFont(ofSize: 44, weight: .semibold),
+            .foregroundColor: NSColor.black
+        ])
+        NSGraphicsContext.restoreGraphicsState()
+        let textImage = textBitmap.makeImage()!
+        let recognized = try LocalOCR.recognize(textImage)
+        try check(recognized.uppercased().contains("HELLO WORLD") && recognized.contains("1234"), "native OCR reads fixture text")
+        let redacted = ShotDocument(textImage)
+        redacted.add(Mark(tool: .redact, start: .zero, end: CGPoint(x: 640, y: 160), unit: 1))
+        try check(try LocalOCR.recognize(redacted.render()).isEmpty, "OCR of rendered redaction does not recover original text")
         let editor = makeEditor(image)
         editor.contentView?.layoutSubtreeIfNeeded()
         try check(editor.contentView != nil, "native editor created")
@@ -110,6 +142,10 @@ struct Checks {
         let orb = Orb(defaults: defaults) { }
         try check(orb.panel.level == .statusBar && orb.panel.styleMask.contains(.nonactivatingPanel), "floating nonactivating panel")
         guard let screen = NSScreen.main else { throw ShotError("no active screen") }
+        let pin = try PinBoard.shared.pin(image)
+        try check(pin.isVisible && pin.level == .floating && PinBoard.shared.contains(pin), "screenshot pin opens as a floating panel")
+        PinBoard.shared.closeAll()
+        try check(!PinBoard.shared.hasPins && !pin.isVisible, "closing pins releases their board entries")
         let tile = Tile(frame: screen.frame, image: image)
         var ended = false
         let picker = Selection(mode: .region, tiles: [tile], targets: []) { result in

@@ -4,13 +4,44 @@ import ImageIO
 import UniformTypeIdentifiers
 
 enum InkTool: String, CaseIterable {
-    case rectangle = "矩形", arrow = "箭头", text = "文字", mosaic = "马赛克"
+    case rectangle = "矩形", ellipse = "椭圆", arrow = "箭头", curvedArrow = "曲线箭头"
+    case pen = "画笔", highlight = "高亮", number = "序号", text = "文字", mosaic = "马赛克", redact = "遮挡"
+
+    var isPointTool: Bool { self == .text || self == .number }
+    var isFreehand: Bool { self == .pen || self == .highlight }
     var symbol: String {
         switch self {
         case .rectangle: return "rectangle"
+        case .ellipse: return "oval"
         case .arrow: return "arrow.up.right"
+        case .curvedArrow: return "arrow.turn.up.right"
+        case .pen: return "pencil"
+        case .highlight: return "highlighter"
+        case .number: return "number.circle"
         case .text: return "textformat"
         case .mosaic: return "square.grid.3x3.fill"
+        case .redact: return "rectangle.fill"
+        }
+    }
+}
+
+enum InkColor: String, CaseIterable {
+    case red = "红", orange = "橙", yellow = "黄", green = "绿", blue = "蓝", white = "白", black = "黑"
+    var nsColor: NSColor {
+        switch self {
+        case .red: return NSColor(srgbRed: 0.94, green: 0.18, blue: 0.20, alpha: 1)
+        case .orange: return NSColor(srgbRed: 1, green: 0.49, blue: 0.10, alpha: 1)
+        case .yellow: return NSColor(srgbRed: 1, green: 0.85, blue: 0.12, alpha: 1)
+        case .green: return NSColor(srgbRed: 0.12, green: 0.65, blue: 0.31, alpha: 1)
+        case .blue: return NSColor(srgbRed: 0.12, green: 0.43, blue: 0.95, alpha: 1)
+        case .white: return .white
+        case .black: return .black
+        }
+    }
+    var contrastingColor: NSColor {
+        switch self {
+        case .white, .yellow, .orange: return .black
+        default: return .white
         }
     }
 }
@@ -18,37 +49,83 @@ enum InkTool: String, CaseIterable {
 struct Mark {
     let tool: InkTool
     let start: CGPoint
-    let end: CGPoint
+    var end: CGPoint
     let unit: CGFloat
     var text = ""
+    var color: InkColor = .red
+    var width: CGFloat = 3
+    var number = 1
+    var points: [CGPoint] = []
 
     func draw(in ctx: CGContext, source: CGImage) {
         ctx.saveGState()
         defer { ctx.restoreGState() }
         let rect = box(start, end)
-        let ink = NSColor.systemRed
+        let ink = color.nsColor
         ctx.setStrokeColor(ink.cgColor)
         ctx.setFillColor(ink.cgColor)
-        ctx.setLineWidth(3 * unit)
+        ctx.setLineWidth(width * unit)
         ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
         switch tool {
         case .rectangle:
             ctx.stroke(rect)
-        case .arrow:
-            let angle = atan2(end.y-start.y, end.x-start.x)
-            let head = min(16*unit, hypot(end.x-start.x, end.y-start.y)*0.45)
+        case .ellipse:
+            ctx.strokeEllipse(in: rect)
+        case .arrow, .curvedArrow:
+            let dx = end.x - start.x, dy = end.y - start.y
+            let length = hypot(dx, dy)
+            guard length > 0 else { return }
+            var tangent = start
             ctx.move(to: start)
-            ctx.addLine(to: end)
+            if tool == .curvedArrow {
+                let control = CGPoint(x: (start.x + end.x)/2 - dy*0.28,
+                                      y: (start.y + end.y)/2 + dx*0.28)
+                ctx.addQuadCurve(to: end, control: control)
+                tangent = control
+            } else {
+                ctx.addLine(to: end)
+            }
+            let angle = atan2(end.y-tangent.y, end.x-tangent.x)
+            let head = min(max(16, width*4)*unit, length*0.45)
             ctx.strokePath()
             for sign: CGFloat in [-1, 1] {
                 ctx.move(to: end)
                 ctx.addLine(to: CGPoint(x: end.x-head*cos(angle+sign*0.53), y: end.y-head*sin(angle+sign*0.53)))
             }
             ctx.strokePath()
+        case .pen, .highlight:
+            let path = points.isEmpty ? [start, end] : points
+            guard path.count > 1 else { return }
+            if tool == .highlight {
+                ctx.setStrokeColor(ink.withAlphaComponent(0.32).cgColor)
+                ctx.setLineWidth(max(12, width*5) * unit)
+            }
+            ctx.addLines(between: path)
+            ctx.strokePath()
+        case .number:
+            let diameter = max(26, width*7) * unit
+            let x = max(0, min(start.x-diameter/2, CGFloat(source.width)-diameter))
+            let y = max(0, min(start.y-diameter/2, CGFloat(source.height)-diameter))
+            let circle = CGRect(x: x, y: y, width: diameter, height: diameter)
+            ctx.fillEllipse(in: circle)
+            NSGraphicsContext.saveGraphicsState()
+            defer { NSGraphicsContext.restoreGraphicsState() }
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+            let label = String(number) as NSString
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: diameter*0.55, weight: .bold),
+                .foregroundColor: color.contrastingColor
+            ]
+            let size = label.size(withAttributes: attrs)
+            label.draw(at: CGPoint(x: circle.midX-size.width/2, y: circle.midY-size.height/2), withAttributes: attrs)
+        case .redact:
+            ctx.setFillColor(gray: 0, alpha: 1)
+            ctx.fill(rect.integral)
         case .text:
             NSGraphicsContext.saveGraphicsState()
             NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
-            let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 20*unit, weight: .semibold),
+            let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: max(14, width*5+5)*unit, weight: .semibold),
                                                          .foregroundColor: ink, .backgroundColor: NSColor.white.withAlphaComponent(0.88)]
             let label = text as NSString
             let size = label.size(withAttributes: attrs)
@@ -78,7 +155,32 @@ struct Mark {
 final class ShotDocument: ObservableObject {
     let image: CGImage
     @Published var tool = InkTool.rectangle
+    @Published var color = InkColor.red
+    @Published var width: CGFloat = 3
     @Published var marks: [Mark] = []
+    @Published private(set) var undone: [Mark] = []
+
+    var nextNumber: Int { marks.filter { $0.tool == .number }.count + 1 }
+    func add(_ mark: Mark) {
+        marks.append(mark)
+        undone.removeAll()
+        feedback = ""
+    }
+    func undo() {
+        guard let mark = marks.popLast() else { return }
+        undone.append(mark)
+        feedback = ""
+    }
+    func redo() {
+        guard let mark = undone.popLast() else { return }
+        marks.append(mark)
+        feedback = ""
+    }
+    func drawMarks(in ctx: CGContext, draft: Mark? = nil) {
+        let all = marks + (draft.map { [$0] } ?? [])
+        for mark in all where mark.tool != .redact { mark.draw(in: ctx, source: image) }
+        for mark in all where mark.tool == .redact { mark.draw(in: ctx, source: image) }
+    }
     @Published var feedback = ""
     @Published private(set) var savedURL: URL?
     init(_ image: CGImage) { self.image = image }
@@ -86,7 +188,7 @@ final class ShotDocument: ObservableObject {
         if marks.isEmpty { return image }
         let ctx = try bitmap(image.width, image.height)
         ctx.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
-        for mark in marks { mark.draw(in: ctx, source: image) }
+        drawMarks(in: ctx)
         guard let result = ctx.makeImage() else { throw ShotError("无法生成标注图像。") }
         return result
     }
@@ -146,8 +248,7 @@ final class InkCanvas: NSView {
         ctx.translateBy(x: imageRect.minX, y: imageRect.minY)
         ctx.scaleBy(x: zoom, y: zoom)
         ctx.draw(doc.image, in: CGRect(x: 0, y: 0, width: doc.image.width, height: doc.image.height))
-        for mark in doc.marks { mark.draw(in: ctx, source: doc.image) }
-        draft?.draw(in: ctx, source: doc.image)
+        doc.drawMarks(in: ctx, draft: draft)
     }
     func imagePoint(_ event: NSEvent) -> CGPoint {
         let p = convert(event.locationInWindow, from: nil)
@@ -157,9 +258,14 @@ final class InkCanvas: NSView {
     override func mouseDown(with event: NSEvent) {
         guard imageRect.contains(convert(event.locationInWindow, from: nil)) else { return }
         let p = imagePoint(event)
-        let mark = Mark(tool: doc.tool, start: p, end: p, unit: 1/zoom)
+        let mark = Mark(tool: doc.tool, start: p, end: p, unit: 1/zoom,
+                        color: doc.color, width: doc.width, number: doc.nextNumber,
+                        points: doc.tool.isFreehand ? [p] : [])
         doc.feedback = ""
-        if doc.tool == .text, let window {
+        if doc.tool == .number {
+            doc.add(mark)
+            needsDisplay = true
+        } else if doc.tool == .text, let window {
             let alert = NSAlert()
             alert.messageText = "添加文字"
             let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
@@ -172,21 +278,26 @@ final class InkCanvas: NSView {
                 guard response == .alertFirstButtonReturn, !field.stringValue.isEmpty else { return }
                 var completed = mark
                 completed.text = field.stringValue
-                self?.doc.marks.append(completed)
+                self?.doc.add(completed)
             }
         } else {
             draft = mark
         }
     }
     override func mouseDragged(with event: NSEvent) {
-        guard let mark = draft else { return }
-        draft = Mark(tool: mark.tool, start: mark.start, end: imagePoint(event), unit: mark.unit)
+        guard var mark = draft else { return }
+        let p = imagePoint(event)
+        mark.end = p
+        if mark.tool.isFreehand, let last = mark.points.last,
+           hypot(p.x-last.x, p.y-last.y)*zoom >= 0.8 { mark.points.append(p) }
+        draft = mark
         needsDisplay = true
     }
     override func mouseUp(with event: NSEvent) {
         mouseDragged(with: event)
-        if let draft, hypot(draft.end.x-draft.start.x, draft.end.y-draft.start.y)*zoom >= 2 {
-            doc.marks.append(draft)
+        if let draft,
+           (draft.tool.isFreehand ? draft.points.count > 1 : hypot(draft.end.x-draft.start.x, draft.end.y-draft.start.y)*zoom >= 2) {
+            doc.add(draft)
         }
         draft = nil
         needsDisplay = true
@@ -203,19 +314,43 @@ struct EditorView: View {
     @ObservedObject var doc: ShotDocument
     let save: () -> Void
     @State private var copyConfirmation: UUID?
+    @State private var ocrInput: OCRInput?
     var body: some View {
         VStack(spacing: 0) {
             HStack {
                 Picker("标注", selection: $doc.tool) {
                     ForEach(InkTool.allCases, id: \.self) { tool in
-                        Label(tool.rawValue, systemImage: tool.symbol).tag(tool)
+                        Text(tool.rawValue).tag(tool)
                     }
-                }.pickerStyle(.segmented).labelsHidden().fixedSize()
-                Button("撤销") {
-                    _ = doc.marks.popLast()
-                    doc.feedback = ""
-                }.disabled(doc.marks.isEmpty)
-                Spacer()
+                }.pickerStyle(.segmented).labelsHidden()
+            }.padding([.top, .horizontal], 10)
+            HStack(spacing: 8) {
+                Picker("颜色", selection: $doc.color) {
+                    ForEach(InkColor.allCases, id: \.self) { color in
+                        Label(color.rawValue, systemImage: "circle.fill").foregroundStyle(Color(nsColor: color.nsColor)).tag(color)
+                    }
+                }.labelsHidden().frame(width: 68).help("标注颜色")
+                Picker("粗细", selection: $doc.width) {
+                    Text("细").tag(CGFloat(2))
+                    Text("中").tag(CGFloat(3))
+                    Text("粗").tag(CGFloat(6))
+                }.labelsHidden().frame(width: 60).help("标注粗细")
+                Button { doc.undo() } label: { Label("撤销", systemImage: "arrow.uturn.backward") }
+                    .disabled(doc.marks.isEmpty)
+                Button { doc.redo() } label: { Label("重做", systemImage: "arrow.uturn.forward") }
+                    .disabled(doc.undone.isEmpty)
+                Spacer(minLength: 4)
+                Button("OCR") {
+                    do {
+                        ocrInput = OCRInput(image: try doc.render())
+                    } catch { doc.feedback = error.localizedDescription }
+                }.help("本机识别当前标注后的截图文字")
+                Button("贴屏") {
+                    do {
+                        try PinBoard.shared.pin(try doc.render())
+                        doc.feedback = "已贴屏，可拖动、缩放或关闭贴图"
+                    } catch { doc.feedback = error.localizedDescription }
+                }.help("将当前截图固定在桌面")
                 Button {
                     do {
                         try doc.copy(to: .general)
@@ -241,7 +376,7 @@ struct EditorView: View {
             CanvasHost(doc: doc)
             Divider()
             HStack {
-                Text(doc.feedback.isEmpty ? (doc.tool == .text ? "单击图片放置文字" : "在图片上拖动以添加" + doc.tool.rawValue) : doc.feedback)
+                Text(doc.feedback.isEmpty ? (doc.tool.isPointTool ? "单击图片放置" + doc.tool.rawValue : "在图片上拖动以添加" + doc.tool.rawValue) : doc.feedback)
                 Spacer()
                 if doc.savedURL != nil {
                     Button("复制文件路径") {
@@ -252,7 +387,8 @@ struct EditorView: View {
                 }
                 Text("\(doc.image.width) × \(doc.image.height) px").monospacedDigit()
             }.font(.caption).foregroundStyle(.secondary).padding(8)
-        }.frame(minWidth: 560, minHeight: 300)
+        }.frame(minWidth: 740, minHeight: 350)
+            .sheet(item: $ocrInput) { input in OCRPanel(image: input.image) }
     }
 }
 
@@ -278,7 +414,7 @@ func makeEditor(_ image: CGImage) -> NSWindow {
             } catch { doc.feedback = error.localizedDescription }
         }
     })
-    win.minSize = NSSize(width: 600, height: 340)
+    win.minSize = NSSize(width: 740, height: 390)
     win.center()
     return win
 }
