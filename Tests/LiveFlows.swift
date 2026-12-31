@@ -63,10 +63,23 @@ enum LiveFlows {
         view.mouseDragged(with: mouse(.leftMouseDragged, CGPoint(x: 8, y: 14), in: orb))
         view.mouseUp(with: mouse(.leftMouseUp, start, in: orb))
         try check(orb.frame.origin != savedOrigin && model.session == nil, "dragging orb moves it without capture")
+        let pinImage = try bitmap(360, 200)
+        pinImage.setFillColor(NSColor.magenta.cgColor)
+        pinImage.fill(CGRect(x: 0, y: 0, width: 360, height: 200))
+        let pin = try PinBoard.shared.pin(pinImage.makeImage()!)
+        defer { PinBoard.shared.closeAll() }
+        pin.setFrameOrigin(CGPoint(x: fixture.frame.midX-pin.frame.width/2, y: fixture.frame.midY-pin.frame.height/2))
+        let originalSize = pin.frame.size
+        guard let wheel = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                                  wheel1: 12, wheel2: 0, wheel3: 0),
+              let scroll = NSEvent(cgEvent: wheel) else { throw ShotError("Cannot create scroll event") }
+        pin.contentView?.scrollWheel(with: scroll)
+        try check(pin.frame.width > originalSize.width && pin.frame.height > originalSize.height, "scrolling enlarges the pinned screenshot")
         orb.setFrameOrigin(CGPoint(x: fixture.frame.midX-23, y: fixture.frame.midY-23))
         view.mouseDown(with: mouse(.leftMouseDown, start, in: orb))
         view.mouseUp(with: mouse(.leftMouseUp, start, in: orb))
         try check(!orb.isVisible, "clicking orb hides it before capture")
+        try check(!pin.isVisible, "pinned screenshot hidden during capture")
         try await waitFor("region overlay") { model.selection != nil }
         guard let region = model.selection,
               let panel = region.panels.first(where: { $0.frame.contains(fixture.frame.origin) }),
@@ -74,7 +87,7 @@ enum LiveFlows {
         let tile = region.tiles.first { $0.frame == panel.frame }!
         let center = try crop(CGRect(x: fixture.frame.midX-2, y: fixture.frame.midY-2, width: 4, height: 4), from: [tile])
         let exposed = try pixel(center, 1, 1)
-        try check(exposed[1] > 170 && exposed[0] < 60 && exposed[2] < 100, "snapshot excludes orb over test window")
+        try check(exposed[1] > 170 && exposed[0] < 60 && exposed[2] < 100, "snapshot excludes orb and pin over test window")
         let from = panel.convertPoint(fromScreen: CGPoint(x: fixture.frame.minX+3, y: fixture.frame.minY+3))
         let to = CGPoint(x: from.x+50, y: from.y+24)
         pickerView.mouseDown(with: mouse(.leftMouseDown, from, in: panel))
@@ -96,6 +109,9 @@ enum LiveFlows {
         pickerView.mouseUp(with: mouse(.leftMouseUp, to, in: panel))
         try await waitFor("region editor") { model.editors.count == 1 }
         try check(model.editors[0].isVisible && orb.isVisible, "region drag opens editor and restores orb")
+        try check(pin.isVisible, "region capture restores pinned screenshot")
+        model.closePins()
+        try check(!pin.isVisible && !PinBoard.shared.hasPins, "menu action closes pins")
 
         model.windowClick()
         try check(!model.editors[0].isVisible, "previous editor hidden during next shot")
