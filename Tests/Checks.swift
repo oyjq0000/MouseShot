@@ -107,6 +107,30 @@ struct Checks {
         let settings = NSHostingFixture.settings(keys)
         try check(settings.fittingSize.width > 300, "settings controls laid out")
 
+        var brightness: Float = 0.65
+        var canWrite = true
+        let blanking = ScreenBlanking(backlight: Backlight(read: { _ in brightness }, write: { _, value in
+            guard canWrite else { return false }
+            brightness = value
+            return true
+        }))
+        try blanking.blank(1)
+        try blanking.blank(1)
+        try check(brightness == 0 && blanking.isBlanked, "blank built-in display and retain original brightness")
+        try blanking.restore()
+        try check(brightness == 0.65 && !blanking.isBlanked, "restore the previous brightness")
+        try blanking.blank(1)
+        brightness = 0.35
+        blanking.checkBrightness()
+        try blanking.restore()
+        try check(brightness == 0.35 && !blanking.isBlanked, "honor manual brightness changes")
+        canWrite = false
+        do { try blanking.blank(1) } catch {}
+        try check(!blanking.isBlanked && brightness == 0.35, "failed write leaves screen unchanged")
+        let unavailable = ScreenBlanking(backlight: nil)
+        do { try unavailable.blank(1) } catch {}
+        try check(!unavailable.isBlanked, "missing display API is handled safely")
+
         let orb = Orb(defaults: defaults) { }
         try check(orb.panel.level == .statusBar && orb.panel.styleMask.contains(.nonactivatingPanel), "floating nonactivating panel")
         guard let screen = NSScreen.main else { throw ShotError("no active screen") }

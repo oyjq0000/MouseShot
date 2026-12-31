@@ -7,6 +7,7 @@ final class Application: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     var item: NSStatusItem!
     var orb: Orb!
     let hotKeys = HotKeys()
+    let blanking = ScreenBlanking()
     var preferences: NSWindow?
     var editors: [NSWindow] = []
     var hidden: [NSWindow] = []
@@ -22,6 +23,13 @@ final class Application: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         menu.delegate = self
         item.menu = menu
         orb = Orb { [weak self] in self?.begin(.region) }
+        let orbMenu = NSMenu()
+        orbMenu.delegate = self
+        orb.panel.contentView?.menu = orbMenu
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(restoreBacklight),
+            name: NSWorkspace.willSleepNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(restoreBacklight),
+            name: NSWorkspace.sessionDidResignActiveNotification, object: nil)
         refreshScreenAccess()
         if ballVisible { orb.panel.orderFrontRegardless() }
         hotKeys.action = { [weak self] mode in self?.begin(mode) }
@@ -45,6 +53,17 @@ final class Application: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             row.target = self
             return row
         }
+        func addBacklightAction() {
+            blanking.checkBrightness()
+            let title = blanking.isBlanked ? "恢复内建屏幕亮度" : "内建屏熄屏（不锁屏）"
+            let toggle = entry(title, #selector(toggleBacklight), in: menu)
+            toggle.image = NSImage(systemSymbolName: blanking.isBlanked ? "sun.max" : "moon", accessibilityDescription: nil)
+            toggle.toolTip = "再次点击此项恢复亮度，也可以按 Mac 键盘的调亮键。"
+        }
+        if menu === orb.panel.contentView?.menu {
+            addBacklightAction()
+            return
+        }
         _ = entry("区域截图", #selector(regionClick), in: menu)
         _ = entry("窗口截图", #selector(windowClick), in: menu)
         if NSScreen.screens.count > 1 {
@@ -58,6 +77,7 @@ final class Application: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             menu.setSubmenu(displays, for: parent)
         } else { _ = entry("全屏截图", #selector(screenClick(_:)), in: menu) }
         menu.addItem(.separator())
+        addBacklightAction()
         _ = entry(ballVisible ? "隐藏悬浮球" : "显示悬浮球", #selector(toggleBall), in: menu)
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
         _ = entry("MouseShot " + version + " 设置…", #selector(showSettings), in: menu)
@@ -67,6 +87,19 @@ final class Application: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         menu.addItem(.separator())
         _ = entry("退出 MouseShot", #selector(quit), in: menu)
     }
+    @objc func toggleBacklight() {
+        do { try blanking.toggle() }
+        catch {
+            let alert = NSAlert()
+            alert.messageText = "内建屏幕亮度"
+            alert.informativeText = error.localizedDescription
+            NSApp.activate(ignoringOtherApps: true)
+            alert.runModal()
+        }
+    }
+    @objc func restoreBacklight() { try? blanking.restore() }
+    func applicationWillTerminate(_ notification: Notification) { restoreBacklight() }
+
     @objc func regionClick() { begin(.region) }
     @objc func windowClick() { begin(.window) }
     @objc func screenClick(_ sender: NSMenuItem) { begin(.screen, id: sender.representedObject as? UInt32) }
@@ -93,6 +126,10 @@ final class Application: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     @objc func layoutChanged() {
         if let session { finish(session, .success(nil)) }
+        if !NSScreen.screens.contains(where: { screen in
+            guard let id = screen.displayID else { return false }
+            return CGDisplayIsBuiltin(id) != 0
+        }) { restoreBacklight() }
         orb?.restore()
     }
 
@@ -107,7 +144,7 @@ final class Application: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         }
         hidden.forEach { $0.orderOut(nil) }
         orb.panel.orderOut(nil)
-        Task {
+        Task { [self] in
             do {
                 // Allow the status menu and window server's order-out transaction to settle.
                 try await Task.sleep(nanoseconds: 180_000_000)

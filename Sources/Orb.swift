@@ -8,7 +8,7 @@ final class OrbView: NSView {
     var needsScreenAccess = false {
         didSet {
             needsDisplay = true
-            toolTip = needsScreenAccess ? "需要屏幕录制权限，单击查看授权提示" : "单击区域截图，拖动移动"
+            toolTip = needsScreenAccess ? "截图需要屏幕录制权限，右键可熄屏或恢复" : "单击区域截图，拖动移动，右键熄屏或恢复"
             setAccessibilityLabel(needsScreenAccess ? "MouseShot 区域截图，需要屏幕录制权限" : "MouseShot 区域截图")
         }
     }
@@ -69,7 +69,7 @@ final class Orb {
         let view = OrbView(frame: CGRect(x: 0, y: 0, width: size, height: size))
         view.click = click
         view.moved = { [weak self] p in self?.place(p, remember: true) }
-        view.toolTip = "单击区域截图，拖动移动"
+        view.toolTip = "单击区域截图，拖动移动，右键熄屏或恢复"
         view.setAccessibilityElement(true)
         view.setAccessibilityLabel("MouseShot 区域截图")
         panel.contentView = view
